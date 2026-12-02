@@ -24,18 +24,18 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from mochila_multidimensional import preparar_dados
-from letra_d import ITENS, RECURSOS, FOLGA, NUM_SEMENTES, PASTA
+from gerar_instancia import ITENS, RECURSOS, FOLGA, NUM_SEMENTES, PASTA
 
 BASE = Path(__file__).resolve().parent
 LIMITE = 60.0  # segundos por chamada ao solver
-PROCESSOS = 4
-SEMENTES_PADRAO = min(5, NUM_SEMENTES)
+PROCESSOS = 6
+SEMENTES_PADRAO = min(10, NUM_SEMENTES)
 
 # 1) LEITURA DAS INSTÂNCIAS DA LETRA D
 def carregar(N, M, semente):
     arquivo = PASTA / f'N{N}_M{M}' / f'folga_{FOLGA}_seed_{semente:02d}.json'
     if not arquivo.exists():
-        raise FileNotFoundError(f'{arquivo}\nExecute letra_d.py antes.')
+        raise FileNotFoundError(f'{arquivo}\nExecute gerar_instancia.py antes.')
     dados = json.loads(arquivo.read_text(encoding='utf-8'))
     if (dados['N'], dados['M'], dados['semente']) != (N, M, semente):
         raise ValueError(f'Metadados incorretos: {arquivo}')
@@ -94,7 +94,7 @@ def resolver(p, A, C, limite):
         'mensagem_lp': str(lp.message),
     }
 
-# 3) EXPERIMENTO PARALELO
+# 3) EXPERIMENTO PARALELO: SOMENTE AS INSTÂNCIAS EXISTENTES
 def inicializar_worker():
     for categoria in (RuntimeWarning, OptimizeWarning):
         warnings.filterwarnings('ignore', message=r'Unrecognized options detected:.*threads',
@@ -159,7 +159,6 @@ def executar(sementes, limite, saida, processos, retomar=False):
                                initializer=inicializar_worker)
     try:
         futuros = [pool.submit(resolver_tarefa, tarefa, limite) for tarefa in pendentes]
-
         with caminho_csv.open('a', newline='', encoding='utf-8') as arquivo:
             escritor = None
             for i, futuro in enumerate(as_completed(futuros), len(concluidas) + 1):
@@ -185,85 +184,131 @@ def executar(sementes, limite, saida, processos, retomar=False):
     print(f'Tempo de parede desta execução: {(time.perf_counter()-inicio_lote)/60:.2f} min')
     return pd.read_csv(caminho_csv)
 
-# 4) QUATRO GRÁFICOS DE DISPERSÃO
+# 4) GRÁFICOS DOS RESULTADOS
 def graficos(df, saida):
     pasta = saida / 'graficos'
     pasta.mkdir(parents=True, exist_ok=True)
-
-    # Permite também ler CSV com resultados de uma execução interrompida.
     df = df.copy()
     if df.empty:
         raise ValueError('Não há resultados para gerar gráficos.')
     df['otimo'] = df['otimo'].astype(str).str.lower().eq('true')
-    limite = float(df['limite_s'].iloc[0])
     if df['limite_s'].nunique() != 1:
         raise ValueError('Não misture resultados com limites diferentes.')
-    metadados = json.loads((saida / 'metadados.json').read_text(encoding='utf-8'))
-    nota = ('Parcial · ' if len(df) < metadados['total'] else '')
-    nota += (f'{len(df)} instâncias · limite {limite:g} s · '
-             f'{metadados["processos"]} processos / 1 thread')
-    plt.rcParams.update({'font.size': 11, 'axes.titleweight': 'semibold',
-                         'figure.facecolor': 'white', 'axes.facecolor': 'white'})
+    limite = float(df['limite_s'].iloc[0])
+    meta = json.loads((saida / 'metadados.json').read_text(encoding='utf-8'))
+    itens = sorted(meta['N'])
+    recursos = sorted(meta['M'])
+    nota = f'{len(df)}/{meta["total"]} instâncias | limite de {limite:g} s'
+    plt.rcParams.update({'font.size': 10, 'figure.facecolor': 'white'})
 
-    def dispersao(x, y, xlabel, ylabel, titulo, nome, xscale=None, yscale=None,
-                  diagonal=False):
-        g = df.dropna(subset=[x, y]).copy()
-        g = g[np.isfinite(g[x]) & np.isfinite(g[y])]
-        if xscale == 'log': g = g[g[x] > 0]
-        if yscale == 'log': g = g[g[y] > 0]
-        fig, ax = plt.subplots(figsize=(7.6, 6.4 if diagonal else 4.8), layout='constrained')
-        for otimo, cor, marcador, rotulo in [
-            (True, '#0072B2', 'o', 'Ótimo (tolerâncias do solver)'),
-            (False, '#D55E00', 'x', 'Sem otimalidade comprovada'),
-        ]:
-            h = g[g.otimo == otimo]
-            if not h.empty:
-                ax.scatter(h[x], h[y], color=cor, marker=marcador, alpha=.65,
-                           s=26, label=f'{rotulo} (n={len(h)})')
-        if diagonal and not g.empty:
-            vmax = max(g[x].max(), g[y].max()) * 1.04
-            if vmax > 0:
-                ax.plot([0, vmax], [0, vmax], '--', lw=1.1, color='#666', label='LP = inteiro')
-                ax.set(xlim=(0, vmax), ylim=(0, vmax), aspect='equal')
-        if xscale == 'symlog': ax.set_xscale('symlog', linthresh=1)
-        elif xscale: ax.set_xscale(xscale)
-        if yscale == 'symlog': ax.set_yscale('symlog', linthresh=1)
-        elif yscale: ax.set_yscale(yscale)
-        if y == 'tempo_milp_s':
-            ax.axhline(limite, ls=':', lw=1.2, color='#666', label='Limite do solver')
-        if g.empty:
-            ax.text(.5, .5, 'Sem dados disponíveis', ha='center', transform=ax.transAxes)
-        ax.set(xlabel=xlabel, ylabel=ylabel)
-        ax.grid(alpha=.20)
-        ax.spines[['top', 'right']].set_visible(False)
-        if ax.get_legend_handles_labels()[0]: ax.legend(frameon=False, fontsize=9)
-        ax.set_title(f'{titulo}\n{nota} · {len(g)} pontos', fontsize=12)
+    def salvar(fig, nome):
         fig.savefig(pasta / f'{nome}.png', dpi=300, bbox_inches='tight')
         fig.savefig(pasta / f'{nome}.svg', bbox_inches='tight')
         plt.close(fig)
 
-    dispersao('valor_lp', 'valor_inteiro', 'Valor ótimo da relaxação linear',
-              'Valor da solução inteira', 'Relaxação linear × solução inteira',
-              '01_relaxacao_vs_inteiro', diagonal=True)
-    dispersao('nos_milp', 'tempo_milp_s', 'Nós explorados pelo MILP (escala symlog)',
-              'Tempo MILP (s, escala log)', 'Tempo computacional × nós explorados',
-              '02_tempo_vs_nos', xscale='symlog', yscale='log')
-    dispersao('gap_lp_pct', 'tempo_milp_s', 'Distância à relaxação LP (%)',
-              'Tempo MILP (s, escala log)', 'Tempo computacional × distância à relaxação',
-              '03_tempo_vs_gap', yscale='log')
-    dispersao('gap_lp_pct', 'nos_milp', 'Distância à relaxação LP (%)',
-              'Nós explorados pelo MILP (escala symlog)', 'Nós explorados × distância à relaxação',
-              '04_nos_vs_gap', yscale='symlog')
-    print(f'\nInstâncias registradas: {len(df)} | Ótimos comprovados: {df.otimo.sum()} | '
-          f'Sem incumbente: {df.valor_inteiro.isna().sum()}')
-    print(f'CSV e gráficos em {saida}')
+    def eixos(ax, xlabel, ylabel):
+        ax.set(xlabel=xlabel, ylabel=ylabel)
+        ax.grid(alpha=.25)
+
+    # 1. Barras agrupadas: média da relaxação e do ótimo das MESMAS instâncias.
+    # Cada painel corresponde a M; n informa quantos pares foram utilizados.
+    pares = df.loc[df['otimo']].dropna(subset=['valor_lp', 'valor_otimo_inteiro'])
+    pares = pares[np.isfinite(pares['valor_lp']) & np.isfinite(pares['valor_otimo_inteiro'])]
+    colunas = min(3, len(recursos))
+    linhas = (len(recursos) + colunas - 1) // colunas
+    fig, axs = plt.subplots(linhas, colunas, figsize=(4.5 * colunas, 3.4 * linhas),
+                            sharey=True, squeeze=False, layout='constrained')
+    fig.suptitle('Relaxação linear e ótimo inteiro — valores médios\n'
+                 'Somente instâncias com ótimo comprovado', fontsize=13)
+    x = np.arange(len(itens))
+    largura = .36
+    for i, m in enumerate(recursos):
+        ax = axs.flat[i]
+        g = pares[pares['M'] == m].groupby('N')
+        medias = g[['valor_lp', 'valor_otimo_inteiro']].mean().reindex(itens)
+        contagem = g.size().reindex(itens, fill_value=0)
+        ax.bar(x - largura / 2, medias['valor_lp'], largura, label='Relaxação linear',
+               color='#4477AA')
+        ax.bar(x + largura / 2, medias['valor_otimo_inteiro'], largura,
+               label='Ótimo inteiro', color='#EE9944')
+        ax.set_title(f'M = {m}')
+        ax.set_xticks(x, [f'{n}\n(n={contagem.loc[n]})' for n in itens])
+        ax.set_ylim(bottom=0)
+        ax.set_axisbelow(True)
+        ax.grid(axis='y', alpha=.25)
+        ax.set(xlabel='Número de itens (N)', ylabel='Valor médio da função objetivo')
+        if not contagem.any():
+            ax.text(.5, .5, 'Sem ótimos comprovados', transform=ax.transAxes,
+                    ha='center', va='center')
+        if i == 0:
+            ax.legend(fontsize=8)
+    for ax in list(axs.flat)[len(recursos):]:
+        ax.set_visible(False)
+    salvar(fig, '01_relaxacao_vs_otimo_inteiro')
+
+    # 2 e 3. Linhas contínuas, sem marcadores: uma média por combinação N, M.
+    # Incluem o esforço observado nas execuções interrompidas pelo limite.
+    def linhas_por_m(coluna, ylabel, titulo, nome, mostrar_limite=False):
+        fig, ax = plt.subplots(figsize=(8, 5), layout='constrained')
+        for m in recursos:
+            dados = df[df['M'] == m].dropna(subset=[coluna])
+            dados = dados[np.isfinite(dados[coluna])]
+            medias = dados.groupby('N')[coluna].mean().reindex(itens)
+            ax.plot(itens, medias, linewidth=2, label=f'M = {m}')
+        if mostrar_limite:
+            ax.axhline(limite, color='gray', linestyle='--', label='Limite do solver')
+        ax.set_xticks(itens)
+        ax.set_ylim(bottom=0)
+        ax.set_title(f'{titulo}\n{nota}', fontsize=12)
+        eixos(ax, 'Número de itens (N)', ylabel)
+        ax.legend(ncol=2, fontsize=9)
+        salvar(fig, nome)
+
+    linhas_por_m('tempo_milp_s', 'Tempo médio do MILP (s)',
+                 'Tempo computacional por dimensão', '02_tempo_por_dimensao', True)
+    linhas_por_m('nos_milp', 'Número médio de nós',
+                 'Nós explorados por dimensão', '03_nos_por_dimensao')
+
+    # 4. Barras: tempo médio do MILP por faixa de nós explorados.
+    # As faixas menores são usadas se todos os valores forem inferiores a 1000.
+    # O rótulo n indica o número de instâncias, inclusive quando n = 0.
+    g = df.dropna(subset=['nos_milp', 'tempo_milp_s']).copy()
+    g = g[np.isfinite(g['nos_milp']) & np.isfinite(g['tempo_milp_s']) &
+          (g['nos_milp'] >= 0) & (g['tempo_milp_s'] >= 0)].copy()
+    if not g.empty and g['nos_milp'].max() < 1000:
+        limites = [-1, 0, 10, 100, np.inf]
+        rotulos = ['0', '1–10', '11–100', '>100']
+    else:
+        limites = [-1, 100, 1000, 10000, np.inf]
+        rotulos = ['0–100', '101–1.000', '1.001–10.000', '>10.000']
+    g['faixa'] = pd.cut(g['nos_milp'], bins=limites, labels=rotulos)
+    grupos = g.groupby('faixa', observed=False)['tempo_milp_s']
+    medias = grupos.mean().reindex(rotulos)
+    contagem = grupos.size().reindex(rotulos, fill_value=0)
+    fig, ax = plt.subplots(figsize=(8, 5), layout='constrained')
+    x = np.arange(len(rotulos))
+    ax.bar(x, medias, width=.62, color='#4477AA')
+    ax.set_xticks(x, [f'{r}\n(n={contagem.loc[r]})' for r in rotulos])
+    ax.set_ylim(bottom=0)
+    ax.set_axisbelow(True)
+    ax.grid(axis='y', alpha=.25)
+    ax.set_title(f'Tempo computacional por faixa de nós explorados\n{nota}', fontsize=12)
+    ax.set(xlabel='Faixa de número de nós explorados', ylabel='Tempo médio do MILP (s)')
+    if g.empty:
+        ax.text(.5, .5, 'Sem dados disponíveis', transform=ax.transAxes,
+                ha='center', va='center')
+    salvar(fig, '04_tempo_vs_nos')
+
+    print(f'Instâncias registradas: {len(df)} | Ótimos comprovados: {df.otimo.sum()} | '
+          f'Pares utilizados no gráfico 1: {len(pares)}')
+    print(f'Gráficos em {pasta}')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--piloto', action='store_true', help='Uma semente por dimensão e limite de 0,1 s')
-    parser.add_argument('--sementes', type=int, help='Sementes por dimensão (padrão: 5)')
+    parser.add_argument('--sementes', type=int, help=f'Sementes por dimensão (padrão: {SEMENTES_PADRAO})')
     parser.add_argument('--limite', type=float, help='Limite por chamada ao solver em segundos (padrão: 60)')
-    parser.add_argument('--processos', type=int, default=PROCESSOS, help='Processos simultâneos (padrão: 4)')
+    parser.add_argument('--processos', type=int, default=PROCESSOS, help=f'Processos simultâneos (padrão: {PROCESSOS})')
     parser.add_argument('--saida', type=Path)
     modos = parser.add_mutually_exclusive_group()
     modos.add_argument('--graficos', action='store_true')
