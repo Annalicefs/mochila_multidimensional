@@ -266,7 +266,7 @@ def main():
     parser.add_argument('--processos', type=int, default=PROCESSOS, help='Processos simultâneos (padrão: 4)')
     parser.add_argument('--saida', type=Path)
     modos = parser.add_mutually_exclusive_group()
-    modos.add_argument('--somente-graficos', action='store_true')
+    modos.add_argument('--graficos', action='store_true')
     modos.add_argument('--retomar', action='store_true', help='Continua uma execução com a mesma configuração')
     args = parser.parse_args()
     sementes = args.sementes if args.sementes is not None else (1 if args.piloto else SEMENTES_PADRAO)
@@ -284,7 +284,7 @@ def main():
         nome = 'piloto_' + nome
     saida = args.saida or BASE / 'resultados_e' / nome
     try:
-        df = (pd.read_csv(saida / 'resultados.csv') if args.somente_graficos
+        df = (pd.read_csv(saida / 'resultados.csv') if args.graficos
               else executar(sementes, limite, saida, processos, args.retomar))
         graficos(df, saida)
     except KeyboardInterrupt:
