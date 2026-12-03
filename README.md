@@ -36,7 +36,7 @@ Configuração padrão:
 ### Gerar somente os gráficos
 
 ```bash
-python testes.py --somente-graficos
+python testes.py --graficos
 ```
 
 ### Personalizar parâmetros de execução
