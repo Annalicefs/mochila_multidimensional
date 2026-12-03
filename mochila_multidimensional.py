@@ -9,114 +9,93 @@ Resolve com scipy.optimize.milp (como no material da aula) e também
 com um Branch and Bound didático próprio, que usa linprog nas relaxações.
 """
 
-import time
 import numpy as np
-from scipy.optimize import milp, linprog, LinearConstraint, Bounds
+from scipy.optimize import milp, LinearConstraint, Bounds
 
 
-# =====================================================================
-# 1) DADOS DE ENTRADA  -> altere apenas esta seção
-# =====================================================================
-# Valor de cada item (coeficientes da função objetivo), tamanho N
-valores = [8, 7, 10, 9]
-
-# Consumo de recursos: uma LINHA por recurso k, uma COLUNA por item i
-# (matriz M x N)
-consumo = [
-    [2, 3, 4, 5],   # recurso 1
-    [3, 2, 5, 4],   # recurso 2
-]
-
-# Capacidade de cada recurso, tamanho M
-capacidades = [8, 8]
-
-
-# =====================================================================
-# 2) VALIDAÇÃO DOS DADOS
-# =====================================================================
+# 1 - PREPARAÇÃO E VALIDAÇÃO DOS DADOS
 def preparar_dados(valores, consumo, capacidades):
     p = np.asarray(valores, dtype=float)
     A = np.atleast_2d(np.asarray(consumo, dtype=float))
     C = np.asarray(capacidades, dtype=float)
-    M, N = A.shape
-    
-    if p.size != N:
-        raise ValueError(f"{p.size} valores, mas a matriz tem {N} colunas (itens).")
-    if C.size != M:
-        raise ValueError(f"{C.size} capacidades, mas a matriz tem {M} linhas (recursos).")
+
+    # Verifica se os vetores e a matriz possuem dimensões válidas
+    if p.ndim != 1 or C.ndim != 1 or A.ndim != 2 or not p.size or not C.size:
+        raise ValueError('Use vetores p e C não vazios e uma matriz A.')
+
+    # A deve possuir M linhas (recursos) e N colunas (itens)
+    if A.shape != (C.size, p.size):
+        raise ValueError('Dimensões incompatíveis entre p, A e C.')
+
+    # Verifica a validade dos valores de entrada
+    if not all(np.all(np.isfinite(v)) for v in (p, A, C)) or np.any(A < 0) or np.any(C < 0):
+        raise ValueError('Dados devem ser finitos; consumos e capacidades não negativos.')
+
     return p, A, C
 
 
-# =====================================================================
-# 3) SOLUÇÃO COM O SOLVER (scipy.optimize.milp)
-# =====================================================================
-def resolver_milp(p, A, C, inteiro=True):
-    """inteiro=True -> problema binário; inteiro=False -> relaxação linear."""
-    N = p.size
-    restricoes = LinearConstraint(A, -np.inf, C)        # A x <= C
-    limites = Bounds(np.zeros(N), np.ones(N))           # 0 <= x <= 1
-    integralidade = np.ones(N) if inteiro else np.zeros(N)
+# 2- RESOLUÇÃO DO PROBLEMA INTEIRO
+def resolver_milp(p, A, C, limite=60.0, exibir=False):
+    N = p.size  # Número de itens
 
-    inicio = time.perf_counter()
-    res = milp(c=-p,                                    # milp minimiza -> usa -p
-               constraints=restricoes,
-               bounds=limites,
-               integrality=integralidade)
-    tempo = time.perf_counter() - inicio
+    # Restrições de capacidade: A @ x <= C
+    restricoes = LinearConstraint(A, -np.inf, C)
 
-    if not res.success:
-        return {"sucesso": False, "mensagem": res.message, "tempo": tempo}
+    # Limites das variáveis: 0 <= x_i <= 1
+    limites = Bounds(np.zeros(N), np.ones(N))
+    integralidade = np.ones(N)
 
-    return {
-        "sucesso": True,
-        "x": res.x,
-        "valor": -res.fun,
-        "tempo": tempo,
-        "nos": getattr(res, "mip_node_count", None),
-        "gap": getattr(res, "mip_gap", None),
-    }
+    # Resolução do problema de programação inteira
+    resultado = milp(
+        c=-p,                       # Negativo pois o milp minimiza
+        constraints=restricoes,     # Restrições de capacidade
+        bounds=limites,             # Limites das variáveis
+        integrality=integralidade,  # Integralidade das variáveis
+        options={
+            'time_limit': limite, 
+            'mip_rel_gap': 0.0,     
+            'threads': 1          
+        }
+    )
 
-# =====================================================================
-# 4) RELATÓRIO
-# =====================================================================
-def relatorio(p, A, C, mostrar_arvore=False):
-    M, N = A.shape
-    print(f"Instância: N = {N} itens, M = {M} recursos")
+    # Exibição dos resultados, quando solicitada
+    if resultado.success:
+        # Arredondamento para eliminar imprecisões numéricas
+        x = np.rint(resultado.x).astype(int)
 
-    ip = resolver_milp(p, A, C, inteiro=True)
-    lp = resolver_milp(p, A, C, inteiro=False)
-    if not ip["sucesso"]:
-        print("O solver não encontrou solução ótima:", ip["mensagem"])
-        return
+        print('Itens selecionados:', (np.flatnonzero(x) + 1).tolist())
+        print('x =', x)
+        print('Valor ótimo:', p @ x)
+        print('Recursos utilizados:', A @ x, 'de', C)
 
-    # Arredondar só para exibir, depois que o solver declarou solução inteira
-    x = np.rint(ip["x"]).astype(int)
-    print("\n--- Solução inteira (milp) ---")
-    print("Itens selecionados:", [i + 1 for i in range(N) if x[i] == 1])
-    print("x =", x)
-    print(f"Valor ótimo: {ip['valor']:.4f}")
-    for k in range(M):
-        print(f"  Recurso {k + 1}: usado {A[k] @ x:.0f} de {C[k]:.0f}")
-    print(f"Tempo: {ip['tempo']:.4f} s | nós explorados pelo solver: {ip['nos']}")
+    else:
+        print('Ótimo não comprovado:', resultado.message)
 
-    print("\n--- Relaxação linear ---")
-    print("x_LP =", np.round(lp["x"], 4))
-    print(f"z_LP = {lp['valor']:.4f}")
-    gap = (lp["valor"] - ip["valor"]) / ip["valor"] if ip["valor"] else float("nan")
-    print(f"Gap de integralidade: {100 * gap:.2f}%")
+        # Mesmo sem comprovar o ótimo, o solver pode encontrar
+        # uma solução inteira viável (incumbente)
+        if resultado.x is not None:
+            x = np.rint(resultado.x).astype(int)
 
+            # Verifica a integralidade e a viabilidade da solução
+            if (np.all(np.abs(resultado.x - x) <= 1e-5)
+                    and np.all((x == 0) | (x == 1))
+                    and np.all(A @ x <= C + 1e-5)):
 
-# =====================================================================
-# 5) EXECUÇÃO
-# =====================================================================
-if __name__ == "__main__":
+                print('Melhor solução inteira encontrada:', x)
+                print('Valor:', p @ x)
+
+    return resultado
+
+# 3- EXEMPLO DO ENUNCIADO
+if __name__ == '__main__':
+    valores = [8, 7, 10, 9]
+
+    consumo = [
+        [2, 3, 4, 5], #recurso 1 
+        [3, 2, 5, 4]  #recurso 2
+    ]
+
+    capacidades = [8, 8]
     p, A, C = preparar_dados(valores, consumo, capacidades)
-    relatorio(p, A, C, mostrar_arvore=True)
 
-     # Exemplo de instância maior (descomente para testar):
-     #p, A, C = gerar_instancia(N=30, M=5, folga=0.4, semente=1)
-
-     #Cₖ = [ folga × (soma dos consumos de todos os itens no recurso k) ]
-     # ou seja, folga entre 0.25 e 0.5 aumentam MUITO a região viável do problema
-
-     # relatorio(p, A, C)
+    resolver_milp(p, A, C)
