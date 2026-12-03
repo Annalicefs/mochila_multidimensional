@@ -210,41 +210,57 @@ def graficos(df, saida):
         ax.set(xlabel=xlabel, ylabel=ylabel)
         ax.grid(alpha=.25)
 
-    # 1. Barras agrupadas: média da relaxação e do ótimo das MESMAS instâncias.
-    # Cada painel corresponde a M; n informa quantos pares foram utilizados.
-    pares = df.loc[df['otimo']].dropna(subset=['valor_lp', 'valor_otimo_inteiro'])
-    pares = pares[np.isfinite(pares['valor_lp']) & np.isfinite(pares['valor_otimo_inteiro'])]
+    # 1. Gap de integralidade: apenas pares LP/IP com ótimo inteiro comprovado.
+    # Calcula o gap de cada instância antes de calcular a média.
+    # Na ausência de pares válidos, deixa uma lacuna (NaN), nunca um zero.
+    pares = df.loc[df['otimo']].dropna(subset=['valor_lp', 'valor_otimo_inteiro']).copy()
+    pares = pares[np.isfinite(pares['valor_lp']) &
+                  np.isfinite(pares['valor_otimo_inteiro']) & (pares['valor_lp'] > 0)].copy()
+    pares['gap_integralidade_pct'] = (100 * (pares['valor_lp'] -
+                                      pares['valor_otimo_inteiro']) / pares['valor_lp'])
+    if (pares['gap_integralidade_pct'] < -1e-6).any():
+        raise ValueError('Ótimo inteiro superior ao valor da relaxação.')
+    pares['gap_integralidade_pct'] = pares['gap_integralidade_pct'].clip(lower=0)
+
+    # Grade de dimensão para identificar dados ausentes e reportar o tamanho amostral.
+    grade = pd.MultiIndex.from_tuples(
+        [(n, m) for n in itens for m in recursos if m <= n], names=['N', 'M'])
+    n_esperado = int(meta['sementes'])
+    resumo = pd.DataFrame(index=grade)
+    resumo['n_executadas'] = df.groupby(['N', 'M']).size().reindex(grade, fill_value=0)
+    resumo['n_otimos'] = df.groupby(['N', 'M'])['otimo'].sum().reindex(grade, fill_value=0)
+    resumo['n_pares'] = pares.groupby(['N', 'M']).size().reindex(grade, fill_value=0)
+    resumo['gap_medio_pct'] = pares.groupby(['N', 'M'])['gap_integralidade_pct'].mean().reindex(grade)
+    resumo['taxa_otimalidade_pct'] = (100 * resumo['n_otimos'] /
+                                     resumo['n_executadas'].replace(0, np.nan))
+    resumo['n_previstas'] = n_esperado
+    resumo.reset_index().to_csv(pasta / 'resumo_por_dimensao.csv', index=False)
+
     colunas = min(3, len(recursos))
     linhas = (len(recursos) + colunas - 1) // colunas
-    fig, axs = plt.subplots(linhas, colunas, figsize=(4.5 * colunas, 3.4 * linhas),
+    fig, axs = plt.subplots(linhas, colunas, figsize=(5.2 * colunas, 3.6 * linhas),
                             sharey=True, squeeze=False, layout='constrained')
-    fig.suptitle('Relaxação linear e ótimo inteiro — valores médios\n'
-                 'Somente instâncias com ótimo comprovado', fontsize=13)
-    x = np.arange(len(itens))
-    largura = .36
+    fig.suptitle(f'Gap de integralidade médio por dimensão\n{nota} | somente ótimos comprovados',
+                 fontsize=13)
+    posicoes = np.arange(len(itens))
+    maior_gap = pares.groupby(['N', 'M'])['gap_integralidade_pct'].mean().max()
+    teto = max(0.01, float(maior_gap) * 1.10) if np.isfinite(maior_gap) else 1.0
     for i, m in enumerate(recursos):
         ax = axs.flat[i]
-        g = pares[pares['M'] == m].groupby('N')
-        medias = g[['valor_lp', 'valor_otimo_inteiro']].mean().reindex(itens)
+        g = pares[pares['M'] == m].groupby('N')['gap_integralidade_pct']
+        medias = g.mean().reindex(itens)
         contagem = g.size().reindex(itens, fill_value=0)
-        ax.bar(x - largura / 2, medias['valor_lp'], largura, label='Relaxação linear',
-               color='#4477AA')
-        ax.bar(x + largura / 2, medias['valor_otimo_inteiro'], largura,
-               label='Ótimo inteiro', color='#EE9944')
+        ax.plot(posicoes, medias, marker='o', linewidth=2, color=f'C{i % 10}')
         ax.set_title(f'M = {m}')
-        ax.set_xticks(x, [f'{n}\n(n={contagem.loc[n]})' for n in itens])
-        ax.set_ylim(bottom=0)
-        ax.set_axisbelow(True)
-        ax.grid(axis='y', alpha=.25)
-        ax.set(xlabel='Número de itens (N)', ylabel='Valor médio da função objetivo')
+        ax.set_xticks(posicoes, [f'{n}\n({contagem.loc[n]}/{n_esperado})' for n in itens])
+        ax.set_ylim(0, teto)
+        eixos(ax, 'Itens (N) / amostras válidas', 'Gap médio (%)')
         if not contagem.any():
-            ax.text(.5, .5, 'Sem ótimos comprovados', transform=ax.transAxes,
+            ax.text(.5, .5, 'Sem pares válidos', transform=ax.transAxes,
                     ha='center', va='center')
-        if i == 0:
-            ax.legend(fontsize=8)
     for ax in list(axs.flat)[len(recursos):]:
         ax.set_visible(False)
-    salvar(fig, '01_relaxacao_vs_otimo_inteiro')
+    salvar(fig, '01_gap_integralidade')
 
     # 2 e 3. Linhas contínuas, sem marcadores: uma média por combinação N, M.
     # Incluem o esforço observado nas execuções interrompidas pelo limite.
@@ -299,8 +315,72 @@ def graficos(df, saida):
                 ha='center', va='center')
     salvar(fig, '04_tempo_vs_nos')
 
+    # 5. Taxa de otimalidade comprovada: ótimo / execuções registradas.
+    # Em execução parcial, a célula informa também executadas/previstas.
+    # Cinza (—) significa configuração não executada ou fora da grade.
+    taxas = resumo['taxa_otimalidade_pct'].unstack('N').reindex(index=recursos, columns=itens)
+    executadas = resumo['n_executadas'].unstack('N').reindex(index=recursos, columns=itens)
+    otimos = resumo['n_otimos'].unstack('N').reindex(index=recursos, columns=itens)
+    fig, ax = plt.subplots(figsize=(9, 5), layout='constrained')
+    cmap = plt.get_cmap('YlGn').copy()
+    cmap.set_bad('#e4e4e4')
+    mapa = ax.imshow(np.ma.masked_invalid(taxas.to_numpy(dtype=float)),
+                     cmap=cmap, vmin=0, vmax=100, aspect='auto')
+    for i, m in enumerate(recursos):
+        for j, n in enumerate(itens):
+            taxa = taxas.loc[m, n]
+            if not np.isfinite(taxa):
+                texto, cor = '—', '#555555'
+            else:
+                feitas = int(executadas.loc[m, n])
+                qtd = int(otimos.loc[m, n])
+                texto = f'{taxa:.0f}%\n{qtd}/{feitas}'
+                if feitas < n_esperado:
+                    texto += f'\n({feitas}/{n_esperado} exec.)'
+                cor = 'white' if taxa >= 75 else '#222222'
+            ax.text(j, i, texto, ha='center', va='center', color=cor, fontsize=9)
+    ax.set_xticks(range(len(itens)), itens)
+    ax.set_yticks(range(len(recursos)), recursos)
+    ax.set(xlabel='Número de itens (N)', ylabel='Número de recursos (M)')
+    ax.set_title(f'Taxa de otimalidade comprovada\n{nota}', fontsize=12)
+    fig.colorbar(mapa, ax=ax, label='Instâncias com ótimo comprovado (%)')
+    salvar(fig, '05_taxa_otimalidade')
+
+    # 6. Complemento: distância do melhor incumbente ao limite LP.
+    # Para casos interrompidos, NÃO é o gap de integralidade exato nem o mip_gap.
+    # A média usa somente instâncias com LP ótimo positivo e incumbente válido.
+    validos = df.dropna(subset=['valor_lp', 'valor_inteiro']).copy()
+    validos = validos[np.isfinite(validos['valor_lp']) &
+                      np.isfinite(validos['valor_inteiro']) & (validos['valor_lp'] > 0)].copy()
+    validos['distancia_lp_pct'] = 100 * (validos['valor_lp'] - validos['valor_inteiro']) / validos['valor_lp']
+    if (validos['distancia_lp_pct'] < -1e-6).any():
+        raise ValueError('Incumbente superior ao ótimo da relaxação.')
+    validos['distancia_lp_pct'] = validos['distancia_lp_pct'].clip(lower=0)
+    fig, axs = plt.subplots(linhas, colunas, figsize=(5.2 * colunas, 3.6 * linhas),
+                            sharey=True, squeeze=False, layout='constrained')
+    fig.suptitle(f'Distância média entre incumbente e limite LP\n{nota}', fontsize=13)
+    maior_gap = validos.groupby(['N', 'M', 'otimo'])['distancia_lp_pct'].mean().max()
+    teto = max(0.01, float(maior_gap) * 1.10) if np.isfinite(maior_gap) else 1.0
+    for i, m in enumerate(recursos):
+        ax = axs.flat[i]
+        for status, rotulo, cor in [(True, 'Ótimo comprovado', '#4477AA'),
+                                     (False, 'Sem prova de ótimo', '#EE9944')]:
+            g = validos[(validos['M'] == m) & (validos['otimo'] == status)].groupby('N')['distancia_lp_pct']
+            medias = g.mean().reindex(itens)
+            ax.plot(posicoes, medias, marker='o', linewidth=2, color=cor, label=rotulo)
+        contagem = validos[validos['M'] == m].groupby('N').size().reindex(itens, fill_value=0)
+        ax.set_title(f'M = {m}')
+        ax.set_xticks(posicoes, [f'{n}\n({contagem.loc[n]}/{n_esperado})' for n in itens])
+        ax.set_ylim(0, teto)
+        eixos(ax, 'Itens (N) / amostras válidas', 'Distância média ao LP (%)')
+        if i == 0:
+            ax.legend(fontsize=8)
+    for ax in list(axs.flat)[len(recursos):]:
+        ax.set_visible(False)
+    salvar(fig, '06_distancia_incumbente_lp')
+
     print(f'Instâncias registradas: {len(df)} | Ótimos comprovados: {df.otimo.sum()} | '
-          f'Pares utilizados no gráfico 1: {len(pares)}')
+          f'Pares LP/IP utilizados no gráfico 1: {len(pares)}')
     print(f'Gráficos em {pasta}')
 
 def main():
