@@ -19,11 +19,11 @@ for variavel in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
 import numpy as np
 import pandas as pd
 import scipy
-from scipy.optimize import milp, linprog, Bounds, LinearConstraint, OptimizeWarning
+from scipy.optimize import linprog, OptimizeWarning
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from mochila_multidimensional import preparar_dados
+from mochila_multidimensional import preparar_dados, resolver_milp
 from gerar_instancia import ITENS, RECURSOS, FOLGA, NUM_SEMENTES, PASTA
 
 BASE = Path(__file__).resolve().parent
@@ -50,13 +50,8 @@ def carregar(N, M, semente):
 
 # 2) RESOLUÇÃO E COLETA DAS MÉTRICAS
 def resolver(p, A, C, limite):
-    N = len(p)
-    restricoes = LinearConstraint(A, -np.inf, C)
-    limites = Bounds(np.zeros(N), np.ones(N))
     inicio = time.perf_counter()
-    ip = milp(-p, integrality=np.ones(N), bounds=limites,
-              constraints=restricoes,
-              options={'time_limit': limite, 'mip_rel_gap': 0.0, 'threads': 1})
+    ip = resolver_milp(p, A, C, limite)
     tempo_ip = time.perf_counter() - inicio
 
     inicio = time.perf_counter()
