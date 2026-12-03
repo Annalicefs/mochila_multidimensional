@@ -39,6 +39,7 @@ def preparar_dados(valores, consumo, capacidades):
     A = np.atleast_2d(np.asarray(consumo, dtype=float))
     C = np.asarray(capacidades, dtype=float)
     M, N = A.shape
+    
     if p.size != N:
         raise ValueError(f"{p.size} valores, mas a matriz tem {N} colunas (itens).")
     if C.size != M:
@@ -75,68 +76,8 @@ def resolver_milp(p, A, C, inteiro=True):
         "gap": getattr(res, "mip_gap", None),
     }
 
-
 # =====================================================================
-# 4) BRANCH AND BOUND DIDÁTICO (opcional, para comparar e contar nós)
-# =====================================================================
-def branch_and_bound(p, A, C, tol=1e-6, mostrar_arvore=False):
-    """Busca em profundidade; ramifica na primeira variável fracionária,
-    explorando primeiro o ramo x_i = 1."""
-    N = p.size
-    melhor = {"valor": -np.inf, "x": None}
-    nos = 0
-    inteiros = np.allclose(p, np.round(p))   # se p é inteiro, poda com floor(z)
-
-    def resolver_no(limites, profundidade, rotulo):
-        nonlocal nos
-        nos += 1
-        lp = linprog(-p, A_ub=A, b_ub=C, bounds=limites, method="highs")
-        recuo = "  " * profundidade
-        if lp.status != 0:
-            if mostrar_arvore:
-                print(f"{recuo}{rotulo}: inviável -> poda")
-            return
-        z, x = -lp.fun, lp.x
-        limite_no = np.floor(z + tol) if inteiros else z
-        if mostrar_arvore:
-            print(f"{recuo}{rotulo}: z_LP = {z:.4f}  x = {np.round(x, 3) + 0.0}")
-        if limite_no <= melhor["valor"] + tol:
-            if mostrar_arvore:
-                print(f"{recuo}  poda por limite")
-            return
-        fracionarias = [i for i in range(N) if abs(x[i] - round(x[i])) > tol]
-        if not fracionarias:
-            melhor["valor"], melhor["x"] = z, np.round(x)
-            if mostrar_arvore:
-                print(f"{recuo}  solução inteira -> novo incumbente = {z:.4f}")
-            return
-        j = fracionarias[0]
-        for v in (1, 0):
-            novos = list(limites)
-            novos[j] = (v, v)
-            resolver_no(novos, profundidade + 1, f"x{j + 1}={v}")
-
-    inicio = time.perf_counter()
-    resolver_no([(0, 1)] * N, 0, "raiz")
-    tempo = time.perf_counter() - inicio
-    return {"x": melhor["x"], "valor": melhor["valor"], "nos": nos, "tempo": tempo}
-
-
-# =====================================================================
-# 5) GERADOR DE INSTÂNCIAS ALEATÓRIAS (útil para os itens d e e)
-# =====================================================================
-def gerar_instancia(N, M, folga=0.5, semente=None):
-    """folga = fração da soma dos consumos usada como capacidade
-    (menor folga -> capacidades mais restritivas)."""
-    rng = np.random.default_rng(semente)
-    A = rng.integers(1, 21, size=(M, N))
-    p = rng.integers(1, 31, size=N)
-    C = np.floor(folga * A.sum(axis=1))
-    return p, A, C
-
-
-# =====================================================================
-# 6) RELATÓRIO
+# 4) RELATÓRIO
 # =====================================================================
 def relatorio(p, A, C, mostrar_arvore=False):
     M, N = A.shape
@@ -164,13 +105,9 @@ def relatorio(p, A, C, mostrar_arvore=False):
     gap = (lp["valor"] - ip["valor"]) / ip["valor"] if ip["valor"] else float("nan")
     print(f"Gap de integralidade: {100 * gap:.2f}%")
 
-    print("\n--- Branch and Bound próprio ---")
-    bb = branch_and_bound(p, A, C, mostrar_arvore=mostrar_arvore)
-    print(f"Valor: {bb['valor']:.4f} | nós: {bb['nos']} | tempo: {bb['tempo']:.4f} s")
-
 
 # =====================================================================
-# 7) EXECUÇÃO
+# 5) EXECUÇÃO
 # =====================================================================
 if __name__ == "__main__":
     p, A, C = preparar_dados(valores, consumo, capacidades)
